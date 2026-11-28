@@ -581,8 +581,30 @@ class MainWindow(QMainWindow):
         self.btn_load.setText("读取中…")
         self.model.reset_rows()
         self.playlist_title = ""
+        # “我喜欢”用接口直读最稳（uniform_get_Dissinfo 对 201 返回 tmem error，
+        # 内部会自动切 CgiGetDiss + dirid；页面渲染 201 还可能被路由吃掉）
+        if pid == LIKED and self.cfg.is_logged_in():
+            self._log(f"读取「我喜欢」歌单 {pid}（接口模式）…")
+            if self._load_via_api(pid):
+                return
         self._log(f"读取歌单 {pid}（浏览器渲染模式）…")
         self.scraper.fetch(pid, timeout_ticks=60)
+
+    def _load_via_api(self, pid: str) -> bool:
+        """用 HTTP 接口读歌单；成功返回 True。"""
+        try:
+            api = QQMusicApi(self.cfg.cookies, self.cfg.uin)
+            try:
+                enc = (api.fetch_profile() or {}).get("enc_uin") or ""
+            except QQMusicError:
+                enc = ""
+            tracks, meta = api.fetch_playlist(pid, enc_uin=enc)
+        except Exception as exc:
+            self._log(f"接口读取失败：{exc}")
+            return False
+        self._on_playlist_ready(tracks, meta.get("title") or "")
+        self._log("接口读取成功")
+        return True
 
     def _on_playlist_ready(self, tracks: list, title: str) -> None:
         self.btn_load.setEnabled(True)
@@ -611,19 +633,8 @@ class MainWindow(QMainWindow):
         # 兜底：已登录时改用 HTTP 接口拉取
         if self.cfg.is_logged_in():
             self._log("尝试接口兜底读取…")
-            try:
-                api = QQMusicApi(self.cfg.cookies, self.cfg.uin)
-                try:
-                    prof = api.fetch_profile()
-                    enc = prof.get("enc_uin") or ""
-                except QQMusicError:
-                    enc = ""
-                tracks, meta = api.fetch_playlist(self.cfg.last_playlist, enc_uin=enc)
-                self._on_playlist_ready(tracks, meta.get("title") or "")
-                self._log("接口兜底成功")
+            if self._load_via_api(self.cfg.last_playlist):
                 return
-            except Exception as exc:
-                self._log(f"接口兜底也失败：{exc}")
         QMessageBox.warning(self, "读取失败", msg)
 
     # ================================================================ 任务

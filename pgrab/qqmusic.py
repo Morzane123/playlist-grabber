@@ -85,7 +85,33 @@ class QQMusicApi:
         page_size: int = 1000,
         max_songs: int = 8000,
     ) -> tuple[list[Track], dict]:
-        """分页拉取歌单，返回 (曲目列表, 歌单元信息)。"""
+        """分页拉取歌单，返回 (曲目列表, 歌单元信息)。
+
+        “我喜欢”(201) 这类用户私有列表用 uniform_get_Dissinfo 会返回
+        code=-100006 "get diss info from tmem error"，必须换 CgiGetDiss +
+        dirid 才拿得到；两条路都试，先走 modern，失败再走 dirid。
+        """
+        try:
+            return self._fetch_mod(
+                disstid, enc_uin=enc_uin, page_size=page_size, max_songs=max_songs
+            )
+        except QQMusicError as exc:
+            first_err = exc
+            try:
+                return self._fetch_dirid(
+                    disstid, page_size=page_size, max_songs=max_songs
+                )
+            except QQMusicError:
+                raise first_err
+
+    def _fetch_mod(
+        self,
+        disstid: str | int,
+        enc_uin: str = "",
+        page_size: int = 1000,
+        max_songs: int = 8000,
+    ) -> tuple[list[Track], dict]:
+        """modern 接口：module=music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo。"""
         songs: list[Track] = []
         meta: dict = {}
         begin = 0
@@ -106,13 +132,7 @@ class QQMusicApi:
                     },
                 },
             }
-            try:
-                r = self.s.post(MUSICU, data=json.dumps(payload), timeout=self.timeout)
-                data = r.json()
-            except Exception as exc:
-                raise QQMusicError(f"请求 QQ 音乐接口失败：{exc}") from exc
-            slot = (data.get("req_0") or {})
-            body = slot.get("data") or {}
+            body, slot = self._post(payload)
             code = body.get("code")
             if slot.get("code") not in (0, None) or code not in (0, None):
                 msg = body.get("msg") or slot.get("msg") or f"code={code}"
@@ -139,6 +159,70 @@ class QQMusicApi:
         if not songs:
             raise QQMusicError("歌单为空或无权访问（“我喜欢”需要登录）")
         return songs, meta
+
+    def _fetch_dirid(
+        self,
+        disstid: str | int,
+        page_size: int = 1000,
+        max_songs: int = 8000,
+    ) -> tuple[list[Track], dict]:
+        """兜底接口：module=music.srfDissInfo.DissInfo / CgiGetDiss（disstid=0, dirid=201）。"""
+        songs: list[Track] = []
+        meta: dict = {}
+        begin = 0
+        for _ in range(30):
+            payload = {
+                "comm": {"ct": 24, "cv": 0, "uin": self.uin, "format": "json"},
+                "req_0": {
+                    "module": "music.srfDissInfo.DissInfo",
+                    "method": "CgiGetDiss",
+                    "param": {
+                        "disstid": 0,
+                        "dirid": int(disstid),
+                        "tag": 1,
+                        "userinfo": 1,
+                        "song_begin": begin,
+                        "song_num": page_size,
+                        "order": 1,
+                    },
+                },
+            }
+            body, slot = self._post(payload)
+            code = body.get("code")
+            if slot.get("code") not in (0, None) or code not in (0, None):
+                msg = body.get("msg") or slot.get("msg") or f"code={code}"
+                raise QQMusicError(f"接口返回异常（dirid）：{msg}")
+            dirinfo = body.get("dirinfo") or {}
+            if not meta:
+                meta = {
+                    "id": str(dirinfo.get("id") or disstid),
+                    "title": dirinfo.get("title") or ("我喜欢" if str(disstid) == LIKED_PLAYLIST_ID else ""),
+                    "songnum": int(dirinfo.get("songnum") or 0),
+                    "creator": (dirinfo.get("creator") or {}).get("nick") or "",
+                    "cover": dirinfo.get("picurl") or "",
+                    "desc": dirinfo.get("desc") or "",
+                }
+            batch = body.get("songlist") or []
+            total = int(body.get("total_song_num") or dirinfo.get("songnum") or 0)
+            for item in batch:
+                tr = track_from_api(item)
+                if tr is not None:
+                    songs.append(tr)
+            begin += len(batch)
+            if not batch or (total and begin >= total) or len(songs) >= max_songs:
+                break
+        if not songs:
+            raise QQMusicError("歌单为空或无权访问（“我喜欢”需要登录）")
+        return songs, meta
+
+    def _post(self, payload: dict) -> tuple[dict, dict]:
+        try:
+            r = self.s.post(MUSICU, data=json.dumps(payload), timeout=self.timeout)
+            data = r.json()
+        except Exception as exc:
+            raise QQMusicError(f"请求 QQ 音乐接口失败：{exc}") from exc
+        slot = data.get("req_0") or {}
+        return (slot.get("data") or {}), slot
 
     # --------------------------------------------------------- 老接口兜底
     def fetch_playlist_legacy(self, disstid: str | int) -> tuple[list[Track], dict]:

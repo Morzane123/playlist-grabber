@@ -96,15 +96,30 @@ class LoginDialog(QDialog):
 
         store = get_profile().cookieStore()
         store.cookieAdded.connect(self._on_cookie)
-        self.view.loadFinished.connect(lambda _ok: self._refresh_status())
-        # 兜底：每 2 秒按全局 Jar 刷一次状态（有些 Cookie 是 XHR 带回来的）
+        self.view.loadFinished.connect(self._on_load_finished)
+        # 定时轮询 document.cookie：QQ 音乐的登录 Cookie（qm_keyst / uin）是通过接口
+        # 响应下发的，cookieAdded 在部分 Qt 版本上不会回吐已落盘的条目，
+        # 直接从页面读 document.cookie 最稳（这些 Cookie 都不是 HttpOnly）。
         self._timer = QTimer(self)
-        self._timer.setInterval(2000)
-        self._timer.timeout.connect(self._refresh_status)
+        self._timer.setInterval(1500)
+        self._timer.timeout.connect(self._poll_js_cookie)
         self._timer.start()
         self._refresh_status()
 
     # ------------------------------------------------------------------ 内部
+    def _on_load_finished(self, ok: bool) -> None:
+        # 页面加载完先读一次，再刷新状态
+        self._poll_js_cookie()
+        self._refresh_status()
+        if ok and getattr(self, "_pending_accept", False):
+            self._pending_accept = False
+            QTimer.singleShot(800, self._accept)
+
+    def _poll_js_cookie(self) -> None:
+        try:
+            self.view.page().runJavaScript("document.cookie", 0, self._merge_js_cookie)
+        except Exception:
+            pass
     def _on_cookie(self, cookie) -> None:
         try:
             name = bytes(cookie.name()).decode("utf-8", "ignore")
@@ -169,24 +184,29 @@ class LoginDialog(QDialog):
             return
         self._reading = True
         self.lbl_status.setText("正在读取 Cookie…")
-        # 先补一份 document.cookie（能拿到非 HttpOnly 的那些）
+        # 先补一份 document.cookie（登录 Cookie 都在这里，且都不是 HttpOnly）
         try:
-            self.view.page().runJavaScript(
-                "document.cookie", 0, self._merge_js_cookie
-            )
+            self.view.page().runJavaScript("document.cookie", 0, self._on_accept_js)
         except Exception:
-            pass
-        cookie_dict_from_store(self._finish_accept, wait_ms=1400)
+            self._on_accept_js("")
+        cookie_dict_from_store(self._finish_accept, wait_ms=1200)
+
+    def _on_accept_js(self, text) -> None:
+        self._merge_js_cookie(text)
 
     def _merge_js_cookie(self, text) -> None:
         if not text:
             return
+        got = False
         for part in str(text).split(";"):
             if "=" in part:
                 k, v = part.split("=", 1)
                 k, v = k.strip(), v.strip()
-                if k and v:
+                if k and v and self._jar.get(k) != v:
                     self._jar[k] = v
+                    got = True
+        if got:
+            self._refresh_status()
 
     def _finish_accept(self, jar: dict) -> None:
         self._reading = False
@@ -195,27 +215,41 @@ class LoginDialog(QDialog):
         keep = {k: v for k, v in merged.items() if k in COOKIE_KEEP}
         has_key = bool(keep.get("qm_keyst") or keep.get("qqmusic_key") or keep.get("skey"))
         has_uin = bool(keep.get("uin") or keep.get("qqmusic_uin"))
-        if not (has_key and has_uin):
-            self._refresh_status()
-            names = "、".join(sorted(merged)[:14]) or "（空）"
-            missing = []
-            if not has_key:
-                missing.append("qm_keyst / skey")
-            if not has_uin:
-                missing.append("uin")
-            QMessageBox.warning(
-                self,
-                "还没登录完成",
-                f"缺少登录凭证：{'、'.join(missing)}。\n\n"
-                f"当前已捕获 {len(merged)} 项 Cookie：{names}…\n\n"
-                "请确认页面右上角已是你的头像（不是「登录」按钮），"
-                "必要时先点一下「我的音乐」让 Cookie 落地，再点此按钮。\n"
-                "实在不行，用浏览器 F12 → Network → 任一 y.qq.com 请求，"
-                "复制 Cookie 头粘到下面输入框，点「使用此 Cookie」。",
-            )
+        if has_key and has_uin:
+            self.cookies = keep
+            self.accept()
             return
-        self.cookies = keep
-        self.accept()
+
+        # 落在登录跳转域（ptlogin2 等）时 document.cookie 拿不到音乐站点凭证：
+        # 回 y.qq.com 再读一次，读到就自动继续。
+        host = self.view.url().host().lower()
+        if not getattr(self, "_retried", False) and "y.qq.com" not in host:
+            self._retried = True
+            self._pending_accept = True
+            self.lbl_status.setText("切回 y.qq.com 再读一次 Cookie…")
+            self.view.setUrl(QUrl(LOGIN_URL))
+            return
+
+        self._refresh_status()
+        names = "、".join(sorted(merged)[:14]) or "（空）"
+        missing = []
+        if not has_key:
+            missing.append("qm_keyst / skey")
+        if not has_uin:
+            missing.append("uin")
+        hint = ""
+        if "y.qq.com" not in host:
+            hint = f"\n当前页面是 {host or '未知'}，不是 y.qq.com，音乐站 Cookie 还没下发。"
+        QMessageBox.warning(
+            self,
+            "还没登录完成",
+            f"缺少登录凭证：{'、'.join(missing)}。{hint}\n\n"
+            f"当前已捕获 {len(merged)} 项 Cookie：{names}…\n\n"
+            "请确认页面右上角已是你的头像（不是「登录」按钮），"
+            "登录后先点一下「我的音乐」让 Cookie 落地，再点此按钮。\n"
+            "实在不行，用浏览器 F12 → Network → 任一 y.qq.com 请求，"
+            "复制 Cookie 头粘到下面输入框，点「使用此 Cookie」。",
+        )
 
     # --------------------------------------------------------------- 便捷接口
     @staticmethod
