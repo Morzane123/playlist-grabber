@@ -170,8 +170,19 @@ GET  https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg   用户资料
 ```
 
 - `disstid=201` 就是「我喜欢」，**未登录访问会返回 `code:-100006`**。
+- 登录后仍可能拿到 `code:-100006 "get diss info from tmem error"`——这是 201 这类用户私有列表在 `uniform_get_Dissinfo` 上的已知表现，改用 `dirid` 通道即可（程序已自动回退）：
+
+```json
+{"comm":{"ct":24,"cv":0,"uin":"<你的uin>"},
+ "req_0":{"module":"music.srfDissInfo.DissInfo",
+          "method":"CgiGetDiss",
+          "param":{"disstid":0,"dirid":201,"tag":1,"userinfo":1,
+                   "song_begin":0,"song_num":1000,"order":1}}}
+```
+
 - 每个 `songlist` 项含 `id / name / mid / interval / singer[].name / album.name`。
 - 页面 DOM 约定（也是 `js示例.txt` 的抓法）：`.songlist__item`、`.mod_songname__name`、`.songlist__singer`、`.songlist__album`、`.songlist__time`，滚动到底触发懒加载。
+- **登录 Cookie 怎么拿**：Qt 的 `QWebEngineCookieStore.loadAllCookies()` 在本机实测不回吐已落盘的条目（磁盘 `browser/storage/Cookies` 里有 25 条，Qt 只回报 3 条新 Cookie）。这些 Cookie 都不是 HttpOnly，所以程序改用页面 `document.cookie` 读取（1.5 秒轮询 + 点确认时再读一次），再和 cookie store 事件合并。这也是「页面明明已登录却提示没有 qm_keyst」的根因。
 
 ---
 
@@ -259,7 +270,10 @@ git push origin v1.0.0     # 触发构建 → 自动创建 Release 并上传 zip
 歌曲海对不少曲目只提供 13 秒试听或只有夸克网盘链接（`mp3_type=1`）。这种情况程序会明确写进备注（含网盘地址），不会把试听当成品存下来。勾选「允许版本替代」可以用 Live/翻唱顶替。
 
 **「我喜欢」读取为空？**
-`disstid=201` 必须带登录 Cookie。先登录，再点读取；若浏览器通道失败，程序会自动改用 `musicu.fcg` 接口重试。
+`disstid=201` 必须带登录 Cookie。程序对 201 走 `CgiGetDiss + dirid` 接口通道（`uniform_get_Dissinfo` 对 201 会返回 `tmem error`），失败才回退浏览器渲染。
+
+**登录窗里已是头像，但提示「没有检测到 qm_keyst」？**
+1.0.1 已修：程序改为从页面 `document.cookie` 读取（该站点 Cookie 全非 HttpOnly），并每 1.5 秒刷新状态。若仍异常，用 F12 复制 Cookie 头粘到登录窗下方输入框，点「使用此 Cookie」。
 
 **下载 403？**
 `play_id` 会过期，程序已内置一次刷新重试；持续 403 一般是站点会话失效，重新登录/重启程序即可。

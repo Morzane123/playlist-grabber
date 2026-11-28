@@ -14,7 +14,7 @@ from pathlib import Path
 APP_NAME = "歌单扒取器"
 APP_NAME_EN = "PlaylistGrab"
 APP_ID = "PlaylistGrab"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 # 需要长期保存的 QQ 音乐登录凭据（登录态核心是 qm_keyst / qqmusic_key）
 COOKIE_KEEP = (
