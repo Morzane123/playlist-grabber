@@ -592,6 +592,8 @@ class MainWindow(QMainWindow):
 
     def _load_via_api(self, pid: str) -> bool:
         """用 HTTP 接口读歌单；成功返回 True。"""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.statusBar().showMessage("正在通过接口读取歌单…")
         try:
             api = QQMusicApi(self.cfg.cookies, self.cfg.uin)
             try:
@@ -602,8 +604,10 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._log(f"接口读取失败：{exc}")
             return False
+        finally:
+            QApplication.restoreOverrideCursor()
         self._on_playlist_ready(tracks, meta.get("title") or "")
-        self._log("接口读取成功")
+        self._log(f"接口读取成功（{len(tracks)} 首）")
         return True
 
     def _on_playlist_ready(self, tracks: list, title: str) -> None:
