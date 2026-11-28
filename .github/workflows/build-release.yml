@@ -1,0 +1,102 @@
+name: build-release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（用于安装包命名，如 1.0.0）"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller>=6.6
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.inputs.version }}"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $v = "${{ github.ref_name }}".TrimStart("v")
+          }
+          if (-not $v) { $v = "1.0.0" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "version = $v"
+
+      - name: Build with PyInstaller
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name PlaylistGrab
+          --icon pgrab/assets/app.ico
+          --add-data "pgrab/assets;pgrab/assets"
+          --collect-all PyQt6
+          run.py
+
+      - name: Sanity check
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/PlaylistGrab/PlaylistGrab.exe")) { throw "exe 缺失" }
+          $sz = (Get-ChildItem dist/PlaylistGrab -Recurse -File | Measure-Object Length -Sum).Sum
+          Write-Host ("构建体积 {0:N1} MB" -f ($sz / 1MB))
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          Compress-Archive -Path "dist/PlaylistGrab/*" -DestinationPath "PlaylistGrab-$ver-win64.zip" -Force
+          Get-Item "PlaylistGrab-$ver-win64.zip" | Select-Object Name,Length
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$ver" "installer\playlist_grab.iss"
+          Get-ChildItem "installer/Output" | Select-Object Name,Length
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlaylistGrab-win64
+          path: |
+            PlaylistGrab-*-win64.zip
+            installer/Output/*.exe
+          retention-days: 14
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 歌单扒取器 ${{ steps.ver.outputs.version }}
+          tag_name: ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            PlaylistGrab-${{ steps.ver.outputs.version }}-win64.zip
+            installer/Output/PlaylistGrab-Setup-${{ steps.ver.outputs.version }}.exe
